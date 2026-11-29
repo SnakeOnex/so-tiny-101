@@ -3,3 +3,4 @@ __pycache__/
 calibration.json
 *.log
 *_output*.txt
+*.jpg

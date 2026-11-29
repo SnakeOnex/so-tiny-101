@@ -15,7 +15,8 @@ Zero-dependency Python controller and real-time control loop for the Hugging Fac
 | --- | --- |
 | `so101.py` | Raw serial protocol, calibration/clamping, `SO101` library class, and quick CLI |
 | `control.py` | Fixed-rate control loop (`run`), cosine ease (`move_to`), and step logger (`log_state`) |
-| `kinematics.py` | Exact URDF forward kinematics (`fk`, `pose`) & 5-DOF Damped Least Squares IK (`ik`) |
+| `kinematics.py` | Exact URDF forward kinematics (`fk`, `pose`) & 5-DOF Damped Least Squares IK (`ik`, `ik_check`, `top_down`) |
+| `camera.py` | Zero-dep Linux V4L2 camera driver (`mmap` + drain thread): `latest()` & `snap()` |
 | `fake_bus.py` | Zero-dep PTY emulator for 6× STS3215 servos (offline testing with TX echo & duplicate packets) |
 | `calibration.example.json` | Example LeRobot-format calibration schema |
 
@@ -58,13 +59,16 @@ Override port or calibration with environment variables:
 SO101_PORT=/dev/ttyUSB0 SO101_CALIB=./calibration.json python3 so101.py read
 ```
 
-Built-in control loop & kinematics commands:
+Built-in control loop, kinematics & camera commands:
 ```bash
 python3 control.py wave                  # ±15° shoulder_pan sine wave around current pose
 python3 control.py gripper               # two smooth 0% → 100% → 0% gripper cycles
 python3 kinematics.py fk                 # read arm & print gripper tip (x, y, z, pitch, roll)
 python3 kinematics.py ik 0.22 0 0.05 -90 # dry-run IK solve (meters, pitch deg)
 python3 kinematics.py goto 0.22 0 0.05 -90  # solve IK & smoothly ease arm to target
+python3 camera.py list                   # discover V4L2 capture cameras & stable by-id paths
+python3 camera.py snap Innomaker out.jpg # capture a fresh JPEG frame (optional WxH)
+python3 camera.py bench                  # benchmark live FPS & JPEG validity on all cameras
 ```
 
 ## Library Usage
@@ -142,6 +146,22 @@ with SO101() as arm:
     run(arm, circle, duration=4.0)
 ```
 
+## Camera
+
+`camera.py` streams directly from Linux V4L2 (`ctypes` ioctls + `mmap`, no OpenCV) with a background drain thread so USB buffers never go stale. It exposes two read primitives:
+
+- `latest()` — O(1) non-blocking `(bytes, ts_monotonic, seq)` for real-time loops / VLAs.
+- `snap()` — blocks for a brand-new frame captured strictly after the call (zero stale-buffer lag for post-motion agent snapshots).
+
+```python
+from camera import Camera, list_cameras
+
+print(list_cameras())
+with Camera("Innomaker", width=640, height=480, fps=30) as cam:
+    jpeg, ts, seq = cam.latest()  # instant O(1) read
+    fresh_jpeg = cam.snap()       # guaranteed post-call frame
+```
+
 ## Testing Without Hardware
 
 Start the PTY emulator in one terminal:
@@ -165,8 +185,9 @@ Design principles guiding this codebase:
 - **Small, sharp abstraction boundaries.** Each file owns one job and exposes the smallest useful surface to the layer above it:
   - `so101.py` owns the wire, registers, and calibration (`read`, `state`, `move`, `torque`, `limits`).
   - `control.py` owns time, pacing, and safety (`run`, `move_to`) and takes any callable `policy(t, q) -> setpoints | None` — plain function, lambda, or stateful `__call__` class (IK, trajectory tracker, learned policy).
-  - `kinematics.py` owns 3D geometry (`fk`, `pose`, `ik`) with zero hardware or loop coupling.
-  - Higher layers (planners, missions, vision) never touch bytes, registers, or `termios`.
+  - `kinematics.py` owns 3D geometry (`fk`, `pose`, `ik`, `ik_check`, `top_down`) with zero hardware or loop coupling.
+  - `camera.py` owns V4L2 video capture (`latest`, `snap`) with zero arm or OpenCV coupling.
+  - Higher layers (planners, missions, vision) never touch bytes, registers, `termios`, or ioctls.
 - **Dual-use modules.** Every layer works both as an importable library and as a one-off CLI script for quick bench testing.
 - **Keep loops pure; make side effects opt-in.** `run()` does no printing on its own — logging (`log_state`) is a separate helper a policy can call when desired.
 - **Respect the bus.** Read contiguous registers in one transaction (8 bytes/servo for full telemetry at ~120 Hz), broadcast goals in a single `SYNC_WRITE`, and track torque state lazily so real-time loops don't waste round-trips.
