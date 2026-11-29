@@ -116,3 +116,18 @@ Point `so101.py` or `control.py` at the printed PTY:
 SO101_PORT=/dev/pts/3 SO101_CALIB=./calibration.example.json python3 so101.py read
 SO101_PORT=/dev/pts/3 SO101_CALIB=./calibration.example.json python3 control.py wave
 ```
+
+## Taste
+
+Design principles guiding this codebase:
+
+- **Zero dependencies by default.** If the Python standard library can talk to the hardware directly (`os` + `termios` + `select`), don't pull in an SDK stack. Every line between your policy and the copper wire should be readable in one sitting.
+- **Minimal, not naive.** Cut ceremony (config frameworks, giant CLI parsers, speculative abstractions), never cut hardware-critical invariants: calibrated joint clamping, deliberate torque enabling, half-duplex TX echo & duplicate-packet tolerance, slew-rate limiting, and thermal/voltage safety.
+- **Small, sharp abstraction boundaries.** Each file owns one job and exposes the smallest useful surface to the layer above it:
+  - `so101.py` owns the wire, registers, and calibration (`read`, `state`, `move`, `torque`, `limits`).
+  - `control.py` owns time, pacing, and safety (`run`, `move_to`) and takes any callable `policy(t, q) -> setpoints | None` — plain function, lambda, or stateful `__call__` class (IK, trajectory tracker, learned policy).
+  - Higher layers (kinematics, planners, missions) never touch bytes, registers, or `termios`.
+- **Dual-use modules.** Every layer works both as an importable library and as a one-off CLI script for quick bench testing.
+- **Keep loops pure; make side effects opt-in.** `run()` does no printing on its own — logging (`log_state`) is a separate helper a policy can call when desired.
+- **Respect the bus.** Read contiguous registers in one transaction (8 bytes/servo for full telemetry at ~120 Hz), broadcast goals in a single `SYNC_WRITE`, and track torque state lazily so real-time loops don't waste round-trips.
+- **Test at the wire boundary.** `fake_bus.py` speaks the actual binary protocol over a POSIX PTY (including hardware quirks like echo and duplicate status frames), so offline tests exercise the exact same code path as the real arm.
