@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+calibration.json
+*.log
+*_output*.txt
