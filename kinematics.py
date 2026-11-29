@@ -158,6 +158,37 @@ def ik(
     return dict(zip(ARM_JOINTS, best_q))
 
 
+def ik_check(
+    target: tuple[float, float, float],
+    q_init: dict[str, float] | None = None,
+    *,
+    pitch: float | None = None,
+    roll: float | None = None,
+    limits: dict[str, tuple[float, float]] | None = None,
+    max_pos_err_mm: float = 5.0,
+    max_pitch_err_deg: float = 2.0,
+    **ik_kwargs,
+) -> dict:
+    """Solve IK and return reachability diagnostics: ok, q, pos_err_mm, pitch_err_deg, clipped."""
+    lim = limits or URDF_LIMITS
+    q = ik(target, q_init, pitch=pitch, roll=roll, limits=lim, **ik_kwargs)
+    p = pose(q)
+    pos_err_mm = math.dist(target, (p["x"], p["y"], p["z"])) * 1000.0
+    pitch_err_deg = None if pitch is None else abs((pitch - p["pitch"] + 180.0) % 360.0 - 180.0)
+    clipped = [j for j in ARM_JOINTS if q[j] <= lim[j][0] + 0.05 or q[j] >= lim[j][1] - 0.05]
+    ok = pos_err_mm <= max_pos_err_mm and (pitch_err_deg is None or pitch_err_deg <= max_pitch_err_deg)
+    return {"ok": ok, "q": q, "pos_err_mm": pos_err_mm, "pitch_err_deg": pitch_err_deg, "clipped": clipped}
+
+
+def top_down(
+    x: float, y: float, z: float, yaw: float = 0.0,
+    q_init: dict[str, float] | None = None, *, limits: dict[str, tuple[float, float]] | None = None, **ik_kwargs,
+) -> dict:
+    """Top-down IK (pitch=-90°) with world-frame yaw (deg); cancels shoulder_pan/wrist_roll coupling."""
+    roll = ((math.degrees(math.atan2(-y, x - 0.0388353)) + yaw + 180.0) % 360.0) - 180.0
+    return ik_check((x, y, z), q_init, pitch=-90.0, roll=roll, limits=limits, **ik_kwargs)
+
+
 if __name__ == "__main__":
     cmd, *args = sys.argv[1:] or ["fk"]
     if cmd == "fk":
@@ -176,17 +207,18 @@ if __name__ == "__main__":
             from control import move_to
             with SO101() as arm:
                 q0, lim = arm.read(), arm.limits()
-                sol = ik(target, q0, pitch=pitch, roll=roll, limits=lim)
-                if math.dist(target, fk(sol)[0]) > 2e-3:
-                    sol = ik(target, pitch=pitch, roll=(q0["wrist_roll"] if roll is None else roll), limits=lim)
-                p = pose(sol)
-                print(f"Target: ({target[0]*1000:+.1f}, {target[1]*1000:+.1f}, {target[2]*1000:+.1f}) mm  err={math.dist(target, (p['x'],p['y'],p['z']))*1000:.2f} mm")
-                print("Solved:", "  ".join(f"{j}={sol[j]:+6.1f}°" for j in ARM_JOINTS))
-                move_to(arm, sol, duration=2.0)
+                res = ik_check(target, q0, pitch=pitch, roll=roll, limits=lim)
+                if not res["ok"]:
+                    res = ik_check(target, pitch=pitch, roll=(q0["wrist_roll"] if roll is None else roll), limits=lim)
+                print(f"ok={res['ok']}  err={res['pos_err_mm']:.2f} mm" + (f"  pitch_err={res['pitch_err_deg']:.2f}°" if pitch is not None else "") + (f"  clipped={res['clipped']}" if res["clipped"] else ""))
+                print("Solved:", "  ".join(f"{j}={res['q'][j]:+6.1f}°" for j in ARM_JOINTS))
+                if not res["ok"]:
+                    sys.exit("Target unreachable — refusing to move.")
+                move_to(arm, res["q"], duration=2.0)
         else:
-            sol = ik(target, pitch=pitch, roll=roll)
-            p = pose(sol)
-            print("Solved:", "  ".join(f"{j}={sol[j]:+6.1f}°" for j in ARM_JOINTS))
-            print(f"Check:  x={p['x']*1000:+6.1f} mm  y={p['y']*1000:+6.1f} mm  z={p['z']*1000:+6.1f} mm  pitch={p['pitch']:+6.1f}°  err={math.dist(target, (p['x'],p['y'],p['z']))*1000:.2f} mm")
+            res = ik_check(target, pitch=pitch, roll=roll)
+            p = pose(res["q"])
+            print("Solved:", "  ".join(f"{j}={res['q'][j]:+6.1f}°" for j in ARM_JOINTS))
+            print(f"Check:  ok={res['ok']}  x={p['x']*1000:+6.1f} mm  y={p['y']*1000:+6.1f} mm  z={p['z']*1000:+6.1f} mm  pitch={p['pitch']:+6.1f}°  err={res['pos_err_mm']:.2f} mm" + (f"  clipped={res['clipped']}" if res["clipped"] else ""))
     else:
         sys.exit("Usage: kinematics.py [fk | ik X Y Z [PITCH] [ROLL] | goto X Y Z [PITCH] [ROLL]]")

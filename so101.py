@@ -118,15 +118,17 @@ class SO101:
             self._torqued.add(j) if on else self._torqued.discard(j)
 
     def state(self, joints: list[str] | None = None) -> dict[str, dict[str, float | int]]:
-        """Read pos, raw ticks, velocity, voltage, and temp in one 8-byte read per servo."""
+        """Read pos, raw ticks, velocity, load (%), voltage, and temp in one 8-byte read per servo."""
         out = {}
         for j in (joints or self.joints):
             b = _txrx(self._fd, self.calib[j]["id"], 0x02, bytes([PRESENT_POS, 8]), expect=8)
             p = int.from_bytes(b[0:2], "little")
             v = int.from_bytes(b[2:4], "little")
+            l = int.from_bytes(b[4:6], "little")
             raw = -(p & 0x7FFF) if p & 0x8000 else p
             vel = -(v & 0x7FFF) if v & 0x8000 else v
-            out[j] = {"pos": self._to_pos(j, raw), "raw": raw, "vel": vel, "volt": b[6] / 10.0, "temp": b[7]}
+            load = (-(l & 0x3FF) if l & 0x400 else (l & 0x3FF)) / 10.0
+            out[j] = {"pos": self._to_pos(j, raw), "raw": raw, "vel": vel, "load": load, "volt": b[6] / 10.0, "temp": b[7]}
         return out
 
     def read(self, joints: list[str] | None = None) -> dict[str, float]:
@@ -155,7 +157,7 @@ def _cli() -> None:
         if cmd == "read":
             for j, s in arm.state().items():
                 u = "%" if j == "gripper" else "°"
-                print(f"{j:<14} {s['pos']:+7.2f}{u}  raw={s['raw']:4d}  vel={s['vel']:+5d}  {s['volt']:4.1f}V  {s['temp']:2d}C")
+                print(f"{j:<14} {s['pos']:+7.2f}{u}  raw={s['raw']:4d}  vel={s['vel']:+5d}  load={s['load']:+5.1f}%  {s['volt']:4.1f}V  {s['temp']:2d}C")
         elif cmd == "move":
             goals = dict(zip(args[0::2], map(float, args[1::2])))
             for j, pos in arm.move(goals).items():

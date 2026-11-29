@@ -77,7 +77,7 @@ from so101 import SO101
 with SO101(release_on_exit=False) as arm:
     bounds = arm.limits()                         # {'shoulder_pan': (-119.9, 119.9), ..., 'gripper': (0.0, 100.0)}
     q = arm.read()                                # {'shoulder_pan': -16.5, ..., 'gripper': 1.2}
-    st = arm.state()                              # includes raw, vel, volt, temp (single 8-byte read/servo)
+    st = arm.state()                              # includes raw, vel, load, volt, temp (single 8-byte read/servo)
 
     arm.move({"shoulder_pan": 10.0}, gripper=50)  # clamped, simultaneous SYNC_WRITE
     arm.torque(False)
@@ -109,13 +109,14 @@ with SO101() as arm:
 
 ## Kinematics
 
-`kinematics.py` implements exact URDF forward kinematics (`fk`, `pose`) and Damped Least Squares inverse kinematics (`ik`) from `base_link` to the gripper pinch center (`gripper_frame_link`) in pure Python stdlib (~0.36 ms per warm-start solve, sub-millimeter accuracy).
+`kinematics.py` implements exact URDF forward kinematics (`fk`, `pose`) and Damped Least Squares inverse kinematics (`ik`, `ik_check`, and `top_down`) from `base_link` to the gripper pinch center (`gripper_frame_link`) in pure Python stdlib (~0.31 ms per warm-start solve, sub-millimeter accuracy).
 
 - **Coordinate frame (`base_link`, meters):** `+X` forward, `+Y` left, `+Z` up (base bottom at `z = 0`).
 - **5-DOF parameterization:** Because the SO-101 has 5 arm joints (`shoulder_pan` selects the arm's vertical plane, so gripper yaw cannot be set independently of `(x, y)`), `ik()` targets the 5 achievable degrees of freedom instead of fighting an over-constrained 6-DOF pose:
   - `(x, y, z)` — 3D tip position in meters
   - `pitch` *(optional)* — vertical approach angle in degrees (`0°` horizontal, `-90°` straight down, `+90°` straight up)
   - `roll` *(optional)* — `wrist_roll` angle in degrees (held fixed when omitted so the wrist doesn't drift)
+- **Top-down grasping (`top_down(x, y, z, yaw=0)`):** Sets `pitch = -90°` and counter-rotates `wrist_roll` against `shoulder_pan` so `yaw` stays in world/table coordinates regardless of `(x, y)`, returning full `ik_check` reachability diagnostics.
 - **Warm-start & limits:** Pass `q_init=q` in real-time loops for continuous branch tracking with no elbow flips, and `limits=arm.limits()` to stay strictly within calibrated bounds.
 
 ```python

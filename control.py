@@ -69,13 +69,15 @@ def run(
     return trace
 
 
-def move_to(arm: SO101, target: dict[str, float], duration: float = 2.0, hz: float = 50.0) -> None:
-    """Smooth cosine ease-in/out from current pose to `target`."""
+def move_to(
+    arm: SO101, target: dict[str, float], duration: float = 2.0, hz: float = 50.0, max_speed: float = 120.0
+) -> None:
+    """Smooth cosine ease-in/out from current pose to `target` (slew-capped at `max_speed`)."""
     q0 = arm.read(list(target))
     def ease(t: float, _q: dict[str, float]) -> dict[str, float]:
         s = 0.5 * (1.0 - math.cos(math.pi * min(1.0, t / max(duration, 1e-6))))
         return {j: q0[j] + s * (g - q0[j]) for j, g in target.items()}
-    run(arm, ease, duration=duration, hz=hz, max_speed=None)
+    run(arm, ease, duration=duration, hz=hz, max_speed=max_speed)
 
 
 if __name__ == "__main__":
