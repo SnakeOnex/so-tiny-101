@@ -15,6 +15,7 @@ Zero-dependency Python controller and real-time control loop for the Hugging Fac
 | --- | --- |
 | `so101.py` | Raw serial protocol, calibration/clamping, `SO101` library class, and quick CLI |
 | `control.py` | Fixed-rate control loop (`run`), cosine ease (`move_to`), and step logger (`log_state`) |
+| `kinematics.py` | Exact URDF forward kinematics (`fk`, `pose`) & 5-DOF Damped Least Squares IK (`ik`) |
 | `fake_bus.py` | Zero-dep PTY emulator for 6× STS3215 servos (offline testing with TX echo & duplicate packets) |
 | `calibration.example.json` | Example LeRobot-format calibration schema |
 
@@ -57,10 +58,13 @@ Override port or calibration with environment variables:
 SO101_PORT=/dev/ttyUSB0 SO101_CALIB=./calibration.json python3 so101.py read
 ```
 
-Built-in control loop demos:
+Built-in control loop & kinematics commands:
 ```bash
-python3 control.py wave      # ±15° shoulder_pan sine wave around current pose
-python3 control.py gripper   # two smooth 0% → 100% → 0% gripper cycles
+python3 control.py wave                  # ±15° shoulder_pan sine wave around current pose
+python3 control.py gripper               # two smooth 0% → 100% → 0% gripper cycles
+python3 kinematics.py fk                 # read arm & print gripper tip (x, y, z, pitch, roll)
+python3 kinematics.py ik 0.22 0 0.05 -90 # dry-run IK solve (meters, pitch deg)
+python3 kinematics.py goto 0.22 0 0.05 -90  # solve IK & smoothly ease arm to target
 ```
 
 ## Library Usage
@@ -103,6 +107,40 @@ with SO101() as arm:
 
 `run()` provides drift-free pacing (`time.monotonic()`), per-joint slew-rate limiting (`max_speed`), thermal (`< 65°C`) and debounced low-voltage (`< 3.5V` for 5 consecutive ticks) protection, clean `Ctrl-C` exit, and optional `(t, q_meas, q_cmd)` recording.
 
+## Kinematics
+
+`kinematics.py` implements exact URDF forward kinematics (`fk`, `pose`) and Damped Least Squares inverse kinematics (`ik`) from `base_link` to the gripper pinch center (`gripper_frame_link`) in pure Python stdlib (~0.36 ms per warm-start solve, sub-millimeter accuracy).
+
+- **Coordinate frame (`base_link`, meters):** `+X` forward, `+Y` left, `+Z` up (base bottom at `z = 0`).
+- **5-DOF parameterization:** Because the SO-101 has 5 arm joints (`shoulder_pan` selects the arm's vertical plane, so gripper yaw cannot be set independently of `(x, y)`), `ik()` targets the 5 achievable degrees of freedom instead of fighting an over-constrained 6-DOF pose:
+  - `(x, y, z)` — 3D tip position in meters
+  - `pitch` *(optional)* — vertical approach angle in degrees (`0°` horizontal, `-90°` straight down, `+90°` straight up)
+  - `roll` *(optional)* — `wrist_roll` angle in degrees (held fixed when omitted so the wrist doesn't drift)
+- **Warm-start & limits:** Pass `q_init=q` in real-time loops for continuous branch tracking with no elbow flips, and `limits=arm.limits()` to stay strictly within calibrated bounds.
+
+```python
+import math
+from so101 import SO101
+from control import run, move_to, log_state
+from kinematics import pose, ik
+
+with SO101() as arm:
+    lim = arm.limits()
+    print("Current tip:", pose(arm.read()))
+
+    # Move to tabletop start point (x=22cm, y=0, z=6cm, pointing straight down)
+    move_to(arm, ik((0.22, 0.0, 0.06), pitch=-90.0, limits=lim), duration=2.0)
+
+    # Track a 4cm-radius tabletop circle at 50 Hz
+    def circle(t, q):
+        ang = 2 * math.pi * 0.25 * t
+        target = (0.22 + 0.04 * math.cos(ang), 0.04 * math.sin(ang), 0.06)
+        log_state(t, q, f"xy=({target[0]*1000:.0f},{target[1]*1000:.0f})mm")
+        return ik(target, q, pitch=-90.0, roll=0.0, limits=lim)
+
+    run(arm, circle, duration=4.0)
+```
+
 ## Testing Without Hardware
 
 Start the PTY emulator in one terminal:
@@ -126,7 +164,8 @@ Design principles guiding this codebase:
 - **Small, sharp abstraction boundaries.** Each file owns one job and exposes the smallest useful surface to the layer above it:
   - `so101.py` owns the wire, registers, and calibration (`read`, `state`, `move`, `torque`, `limits`).
   - `control.py` owns time, pacing, and safety (`run`, `move_to`) and takes any callable `policy(t, q) -> setpoints | None` — plain function, lambda, or stateful `__call__` class (IK, trajectory tracker, learned policy).
-  - Higher layers (kinematics, planners, missions) never touch bytes, registers, or `termios`.
+  - `kinematics.py` owns 3D geometry (`fk`, `pose`, `ik`) with zero hardware or loop coupling.
+  - Higher layers (planners, missions, vision) never touch bytes, registers, or `termios`.
 - **Dual-use modules.** Every layer works both as an importable library and as a one-off CLI script for quick bench testing.
 - **Keep loops pure; make side effects opt-in.** `run()` does no printing on its own — logging (`log_state`) is a separate helper a policy can call when desired.
 - **Respect the bus.** Read contiguous registers in one transaction (8 bytes/servo for full telemetry at ~120 Hz), broadcast goals in a single `SYNC_WRITE`, and track torque state lazily so real-time loops don't waste round-trips.
