@@ -205,6 +205,7 @@ def _cli() -> None:
         dev, out = (args[0] if args else None), (args[1] if len(args) >= 2 else "snap.jpg")
         with Camera(dev, *wh) as cam:
             cam.latest()
+            time.sleep(0.8)  # let cold auto-exposure settle
             data = cam.snap()
         with open(out, "wb") as f: f.write(data)
         print(f"Saved {out} ({cam.width}x{cam.height} {cam.fmt}, {len(data)/1024:.1f} KB) from {cam.path}")
