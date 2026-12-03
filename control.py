@@ -70,14 +70,29 @@ def run(
 
 
 def move_to(
-    arm: SO101, target: dict[str, float], duration: float = 2.0, hz: float = 50.0, max_speed: float = 120.0
+    arm: SO101, target: dict[str, float], duration: float = 2.0, hz: float = 50.0, max_speed: float = 120.0, trim: bool = True
 ) -> None:
-    """Smooth cosine ease-in/out from current pose to `target` (slew-capped at `max_speed`)."""
+    """Smooth cosine ease-in/out to `target` + damped steady-state gravity-sag trim on arm joints."""
     q0 = arm.read(list(target))
+    if max_speed and target:
+        max_dq = max(abs(g - q0[j]) for j, g in target.items())
+        duration = max(duration, max_dq * math.pi / (2.0 * max_speed))
     def ease(t: float, _q: dict[str, float]) -> dict[str, float]:
         s = 0.5 * (1.0 - math.cos(math.pi * min(1.0, t / max(duration, 1e-6))))
         return {j: q0[j] + s * (g - q0[j]) for j, g in target.items()}
-    run(arm, ease, duration=duration, hz=hz, max_speed=max_speed)
+    run(arm, ease, duration=duration + 1.0 / hz, hz=hz, max_speed=max_speed)
+    arm_js = [j for j in target if j != "gripper"]
+    if trim and arm_js:
+        bias = {j: 0.0 for j in arm_js}
+        for _ in range(10):
+            time.sleep(0.04)
+            st = arm.state(arm_js)
+            if max(abs(target[j] - st[j]["pos"]) for j in arm_js) < 0.7:
+                break
+            for j in arm_js:
+                if abs(st[j]["load"]) < 45.0:
+                    bias[j] = max(-12.0, min(12.0, bias[j] + 0.5 * (target[j] - st[j]["pos"])))
+            arm.move({j: target[j] + bias[j] for j in arm_js})
 
 
 if __name__ == "__main__":

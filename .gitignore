@@ -1,6 +1,7 @@
 __pycache__/
 *.pyc
 calibration.json
+table.json
 *.log
 *_output*.txt
 *.jpg

@@ -17,6 +17,9 @@ Zero-dependency Python controller and real-time control loop for the Hugging Fac
 | `control.py` | Fixed-rate control loop (`run`), cosine ease (`move_to`), and step logger (`log_state`) |
 | `kinematics.py` | Exact URDF forward kinematics (`fk`, `pose`) & 5-DOF Damped Least Squares IK (`ik`, `ik_check`, `top_down`) |
 | `camera.py` | Zero-dep Linux V4L2 camera driver (`mmap` + drain thread): `latest()` & `snap()` |
+| `table.py` | Camera↔tabletop calibration (`table.json`): 3D `P = K[R|t]` or 2D `H` via hands-free 8-pose mission |
+| `bot.py` | Safe agent CLI harness, atomic `pick`/`place` macros, `--snap`, & warm Unix-socket daemon (`serve`) |
+| `AGENT_PROMPT.md` | Agent instructions for fast pick-and-place via `bot.py` |
 | `fake_bus.py` | Zero-dep PTY emulator for 6× STS3215 servos (offline testing with TX echo & duplicate packets) |
 | `calibration.example.json` | Example LeRobot-format calibration schema |
 
@@ -69,6 +72,11 @@ python3 kinematics.py goto 0.22 0 0.05 -90  # solve IK & smoothly ease arm to ta
 python3 camera.py list                   # discover V4L2 capture cameras & stable by-id paths
 python3 camera.py snap Innomaker out.jpg # capture a fresh JPEG frame (optional WxH)
 python3 camera.py bench                  # benchmark live FPS & JPEG validity on all cameras
+python3 table.py calibrate               # hands-free 8-pose 3D P=K[R|t] (or --flat 4-pose) calibration -> table.json
+python3 bot.py serve                     # warm daemon: keeps SO-101 + both cameras open (~50 ms snaps)
+python3 bot.py state --snap              # tip pose, gripper pos/load, + instant dual-camera snap
+python3 bot.py pick px:320,240 0.00      # atomic hover -> descend -> grip -> verify -> lift -> snap
+python3 bot.py place px:460,200 0.08     # atomic approach -> descend -> release -> retreat -> snap
 ```
 
 ## Library Usage
@@ -187,6 +195,8 @@ Design principles guiding this codebase:
   - `control.py` owns time, pacing, and safety (`run`, `move_to`) and takes any callable `policy(t, q) -> setpoints | None` — plain function, lambda, or stateful `__call__` class (IK, trajectory tracker, learned policy).
   - `kinematics.py` owns 3D geometry (`fk`, `pose`, `ik`, `ik_check`, `top_down`) with zero hardware or loop coupling.
   - `camera.py` owns V4L2 video capture (`latest`, `snap`) with zero arm or OpenCV coupling.
+  - `table.py` owns camera↔tabletop geometry (`solve_homography`, `solve_proj`, `pixel_to_xy`, `xyz_to_pixel`) and hands-free calibration.
+  - `bot.py` owns safe agent-facing actions, IK-prechecked `pick`/`place` macros, and the warm Unix-socket daemon (`serve`).
   - Higher layers (planners, missions, vision) never touch bytes, registers, `termios`, or ioctls.
 - **Dual-use modules.** Every layer works both as an importable library and as a one-off CLI script for quick bench testing.
 - **Keep loops pure; make side effects opt-in.** `run()` does no printing on its own — logging (`log_state`) is a separate helper a policy can call when desired.
