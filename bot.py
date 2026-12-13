@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Minimal safe CLI harness, atomic pick/place macros & warm Unix-socket daemon for SO-101."""
 import contextlib, io, json, math, os, shutil, signal, socket, subprocess, sys, time
+from base import Base, WHEELS, drive_for, wheels_to_body
 from camera import Camera
 from control import move_to
 from kinematics import ARM_JOINTS, fk, ik_check, pose, top_down
@@ -16,7 +17,8 @@ Q_HOME = {"shoulder_pan": 0.0, "shoulder_lift": -35.0, "elbow_flex": 25.0, "wris
 USAGE = (
     "Usage: bot.py [serve | stop | state | snap [DIR] | home [DUR] | relax | grip PCT [DUR] |\n"
     "               goto X Y Z [PITCH|-90|none] [YAW|none] [DUR] | delta DX DY DZ [DUR] |\n"
-    "               pick X Y [Z] [YAW] | place X Y [Z] [YAW]]  (X Y may be px:U,V; --snap --no-snap --dir DIR)"
+    "               pick X Y [Z] [YAW] | place X Y [Z] [YAW] |\n"
+    "               base [stop] | drive VX VY OMEGA [SEC]]  (X Y may be px:U,V; --snap --no-snap --dir DIR)"
 )
 
 
@@ -203,7 +205,34 @@ def _dispatch(argv: list[str], arm: SO101 | None = None, cams: dict[str, Camera]
             move_to(a, Q_HOME, duration=float(args[0]) if args else 2.0, max_speed=MAX_SPEED)
             _print_state(a, cal); moved = True
         elif cmd == "relax":
-            a.torque(False); print("Torque OFF")
+            a.torque(False)
+            with Base(a) as b:
+                if b.present():
+                    b.stop(release=True)
+            print("Torque OFF")
+        elif cmd == "base":
+            with Base(a) as b:
+                if not b.present():
+                    raise BotError("REFUSED: base wheels (IDs 7/8/9) not responding on bus.")
+                if args and args[0] == "stop":
+                    b.stop(release=True); print("Base stopped (torque OFF).")
+                else:
+                    st = b.state()
+                    for name, s in st.items():
+                        print(f"{name:<17} vel={s['vel']:+6d}  load={s['load']:+5.1f}%  {s['volt']:4.1f}V  {s['temp']:2d}C")
+                    vx, vy, om = wheels_to_body(*(st[w]["vel"] for w in WHEELS), b.wheel_radius, b.base_radius)
+                    print(f"Body:             vx={vx:+.3f} m/s  vy={vy:+.3f} m/s  omega={om:+.1f} deg/s")
+        elif cmd == "drive" and len(args) >= 3:
+            vx, vy, om = map(float, args[:3])
+            dur = float(args[3]) if len(args) >= 4 else 1.0
+            if max(abs(vx), abs(vy)) > 0.4 or abs(om) > 90.0 or not (0.0 < dur <= 10.0):
+                raise BotError("REFUSED: drive bounds are |vx|,|vy|<=0.4 m/s, |omega|<=90 deg/s, 0<sec<=10.")
+            with Base(a) as b:
+                if not b.present():
+                    raise BotError("REFUSED: base wheels (IDs 7/8/9) not responding on bus.")
+                drive_for(b, vx, vy, om, dur)
+            print(f"Drove:   vx={vx:+.2f} m/s  vy={vy:+.2f} m/s  omega={om:+.1f} deg/s  for {dur:.2f}s")
+            moved = True
         elif cmd == "grip" and args:
             move_to(a, {"gripper": max(0.0, min(100.0, float(args[0])))}, duration=float(args[1]) if len(args) >= 2 else 0.8, max_speed=150.0)
             _wait_gripper(a)
@@ -299,7 +328,7 @@ def main() -> None:
     if (res := _rpc(argv)) is not None:
         (sys.stdout if res[0] == 0 else sys.stderr).write(res[1]); sys.exit(res[0])
     try: _dispatch(argv)
-    except BotError as e: sys.exit(str(e))
+    except (BotError, RuntimeError) as e: sys.exit(str(e))
 
 
 if __name__ == "__main__":

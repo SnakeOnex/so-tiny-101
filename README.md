@@ -14,7 +14,10 @@ Zero-dependency Python controller and real-time control loop for the Hugging Fac
 | File | Purpose |
 | --- | --- |
 | `so101.py` | Raw serial protocol, calibration/clamping, `SO101` library class, and quick CLI |
+| `base.py` | LeKiwi 3-wheel omni base controller (`Base`, kiwi kinematics, `drive_for`, `KeyTeleop`) sharing `SO101`'s bus |
+| `setup_wheels.py` | One-time LeKiwi wheel ID (7/8/9) & velocity-mode provisioning helper |
 | `control.py` | Fixed-rate control loop (`run`), cosine ease (`move_to`), and step logger (`log_state`) |
+| `teleop.py` | Leader → follower teleoperation as a `control.py` policy (`TeleopPolicy`, `teleop`) |
 | `kinematics.py` | Exact URDF forward kinematics (`fk`, `pose`) & 5-DOF Damped Least Squares IK (`ik`, `ik_check`, `top_down`) |
 | `camera.py` | Zero-dep Linux V4L2 camera driver (`mmap` + drain thread): `latest()` & `snap()` |
 | `table.py` | Camera↔tabletop calibration (`table.json`): 3D `P = K[R|t]` or 2D `H` via hands-free 8-pose mission |
@@ -51,21 +54,28 @@ Zero-dependency Python controller and real-time control loop for the Hugging Fac
 ## CLI Usage
 
 ```bash
+python3 so101.py ports                             # discover USB serial ports & stable by-id paths
 python3 so101.py read                              # positions, raw ticks, velocity, voltage, temp
 python3 so101.py limits                            # calibrated joint bounds
 python3 so101.py move shoulder_pan 10 gripper 50   # move one or more joints
 python3 so101.py torque off                        # relax all joints
 ```
 
-Override port or calibration with environment variables:
+Override port (exact path or `by-id` substring) or calibration with environment variables:
 ```bash
-SO101_PORT=/dev/ttyUSB0 SO101_CALIB=./calibration.json python3 so101.py read
+SO101_PORT=5AB0157698 SO101_CALIB=./calibration.json python3 so101.py read
 ```
 
-Built-in control loop, kinematics & camera commands:
+Built-in control loop, teleop, kinematics & camera commands:
 ```bash
 python3 control.py wave                  # ±15° shoulder_pan sine wave around current pose
 python3 control.py gripper               # two smooth 0% → 100% → 0% gripper cycles
+python3 teleop.py --dry-run              # verify leader → follower poses without moving follower
+python3 teleop.py                        # soft-engage & stream leader → follower at 50 Hz
+python3 teleop.py --base                 # stream leader → follower + WASD/QE base control on one bus
+python3 base.py read                     # wheel vel/load/V/temp + estimated body (vx, vy, omega)
+python3 base.py drive 0.15 0 0 1.0       # smooth cosine-ramped timed move with guaranteed stop
+python3 base.py keys                     # interactive WASD + Q/E keyboard drive with deadman stop
 python3 kinematics.py fk                 # read arm & print gripper tip (x, y, z, pitch, roll)
 python3 kinematics.py ik 0.22 0 0.05 -90 # dry-run IK solve (meters, pitch deg)
 python3 kinematics.py goto 0.22 0 0.05 -90  # solve IK & smoothly ease arm to target
@@ -192,7 +202,8 @@ Design principles guiding this codebase:
 - **Minimal, not naive.** Cut ceremony (config frameworks, giant CLI parsers, speculative abstractions), never cut hardware-critical invariants: calibrated joint clamping, deliberate torque enabling, half-duplex TX echo & duplicate-packet tolerance, slew-rate limiting, and thermal/voltage safety.
 - **Small, sharp abstraction boundaries.** Each file owns one job and exposes the smallest useful surface to the layer above it:
   - `so101.py` owns the wire, registers, and calibration (`read`, `state`, `move`, `torque`, `limits`).
-  - `control.py` owns time, pacing, and safety (`run`, `move_to`) and takes any callable `policy(t, q) -> setpoints | None` — plain function, lambda, or stateful `__call__` class (IK, trajectory tracker, learned policy).
+  - `control.py` owns time, pacing, and safety (`run`, `move_to`) and takes any callable `policy(t, q) -> setpoints | None` — plain function, lambda, or stateful `__call__` class (teleop, IK, trajectory tracker, learned policy).
+  - `teleop.py` composes `so101.py` + `control.py` (`TeleopPolicy`, `teleop`) with soft-engage and read-only leader safety.
   - `kinematics.py` owns 3D geometry (`fk`, `pose`, `ik`, `ik_check`, `top_down`) with zero hardware or loop coupling.
   - `camera.py` owns V4L2 video capture (`latest`, `snap`) with zero arm or OpenCV coupling.
   - `table.py` owns camera↔tabletop geometry (`solve_homography`, `solve_proj`, `pixel_to_xy`, `xyz_to_pixel`) and hands-free calibration.

@@ -17,9 +17,28 @@ def _find_calib(path: str | None) -> str:
     raise FileNotFoundError("No calibration JSON found. Set SO101_CALIB or create calibration.json.")
 
 
+def list_ports() -> list[dict[str, str]]:
+    """Discover USB serial ports paired with stable /dev/serial/by-id symlinks."""
+    by_id = {os.path.realpath(p): p for p in sorted(glob.glob("/dev/serial/by-id/*"))}
+    devs = sorted(glob.glob("/dev/ttyACM*") + glob.glob("/dev/ttyUSB*"), key=lambda p: (len(p), p))
+    return [{"dev": d, "by_id": by_id.get(os.path.realpath(d), "")} for d in devs]
+
+
+def resolve_port(port: str | None = None) -> str:
+    """Resolve None, device path (/dev/ttyACM0, /dev/pts/3), or by-id substring -> path."""
+    if port and os.path.exists(port):
+        return port
+    ports = list_ports()
+    if not port:
+        return (ports[0]["by_id"] or ports[0]["dev"]) if ports else "/dev/ttyACM0"
+    for p in ports:
+        if port.lower() in f"{p['by_id']} {p['dev']}".lower():
+            return p["by_id"] or p["dev"]
+    raise FileNotFoundError(f"No serial port matching {port!r}")
+
+
 def _open_serial(port: str | None) -> int:
-    port = port or (sorted(glob.glob("/dev/ttyACM*") + glob.glob("/dev/ttyUSB*")) or ["/dev/ttyACM0"])[0]
-    fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    fd = os.open(resolve_port(port), os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     a = termios.tcgetattr(fd)
     a[0], a[1], a[2], a[3] = 0, 0, termios.CS8 | termios.CREAD | termios.CLOCAL, 0
     a[4] = a[5] = termios.B1000000
@@ -66,12 +85,20 @@ def _txrx(fd: int, mid: int, instr: int, params: bytes = b"", expect: int = 0, t
 class SO101:
     """Minimal importable interface to the SO-101 arm (degrees for arm, 0..100% for gripper)."""
 
-    def __init__(self, port: str | None = None, calib_path: str | None = None, release_on_exit: bool = False):
+    def __init__(
+        self,
+        port: str | None = None,
+        calib_path: str | None = None,
+        release_on_exit: bool = False,
+        read_only: bool = False,
+    ):
         with open(_find_calib(calib_path)) as f:
             self.calib: dict[str, dict] = json.load(f)
         self.joints: list[str] = list(self.calib)
         self.release_on_exit = release_on_exit
-        self._fd = _open_serial(port or os.environ.get("SO101_PORT"))
+        self.read_only = read_only
+        self.port = resolve_port(port or os.environ.get("SO101_PORT"))
+        self._fd = _open_serial(self.port)
         self._torqued: set[str] = set()
 
     def close(self) -> None:
@@ -113,6 +140,8 @@ class SO101:
 
     def torque(self, on: bool, joints: list[str] | None = None) -> None:
         """Enable or disable torque on selected (or all) joints."""
+        if on and self.read_only:
+            raise PermissionError("SO101 opened read_only; cannot enable torque")
         for j in (joints or self.joints):
             _txrx(self._fd, self.calib[j]["id"], 0x03, bytes([TORQUE_EN, int(on)]))
             self._torqued.add(j) if on else self._torqued.discard(j)
@@ -137,6 +166,8 @@ class SO101:
 
     def move(self, targets: dict[str, float] | None = None, **kwargs: float) -> dict[str, float]:
         """Command clamped joint targets via SYNC_WRITE; returns applied targets."""
+        if self.read_only:
+            raise PermissionError("SO101 opened read_only; cannot move")
         goals = {**(targets or {}), **kwargs}
         if not goals:
             return {}
@@ -153,6 +184,10 @@ class SO101:
 
 def _cli() -> None:
     cmd, *args = sys.argv[1:] or ["read"]
+    if cmd == "ports":
+        for p in list_ports():
+            print(f"{p['dev']:<14} {p['by_id']}")
+        return
     with SO101() as arm:
         if cmd == "read":
             for j, s in arm.state().items():
@@ -170,7 +205,7 @@ def _cli() -> None:
                 u = "%" if j == "gripper" else "°"
                 print(f"{j:<14} [{lo:+7.2f}{u}, {hi:+7.2f}{u}]")
         else:
-            sys.exit("Usage: so101.py [read | move JOINT VAL ... | torque on|off | limits]")
+            sys.exit("Usage: so101.py [ports | read | move JOINT VAL ... | torque on|off | limits]")
 
 
 if __name__ == "__main__":
