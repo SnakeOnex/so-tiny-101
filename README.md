@@ -19,9 +19,12 @@ Zero-dependency Python controller and real-time control loop for the Hugging Fac
 | `control.py` | Fixed-rate control loop (`run`), cosine ease (`move_to`), and step logger (`log_state`) |
 | `teleop.py` | Leader → follower teleoperation as a `control.py` policy (`TeleopPolicy`, `teleop`) |
 | `kinematics.py` | Exact URDF forward kinematics (`fk`, `pose`) & 5-DOF Damped Least Squares IK (`ik`, `ik_check`, `top_down`) |
-| `camera.py` | Zero-dep Linux V4L2 camera driver (`mmap` + drain thread): `latest()` & `snap()` |
+| `camera.py` | Zero-dep Linux V4L2 camera driver (`mmap` + drain thread): `latest()`, `snap()`, & live `get_ctrl`/`set_ctrl` |
 | `table.py` | Camera↔tabletop calibration (`table.json`): 3D `P = K[R|t]` or 2D `H` via hands-free 8-pose mission |
-| `bot.py` | Safe agent CLI harness, atomic `pick`/`place` macros, `--snap`, & warm Unix-socket daemon (`serve`) |
+| `missions.py` | Composed arm + base routines (`scout`, `PARK` / `RAISE`, ramp-compensated `drive_dist`) |
+| `web.py` | Zero-dep browser UI (`:8080`): live 30 FPS MJPEG (`base`/`wrist`), WASD/touch drive, smooth 50 Hz arm control, V4L2 camera tuner, & AI prompt box |
+| `agent.py` | Zero-dep OpenRouter multimodal vision + tool-calling agent (`deepseek/deepseek-v4.1-flash-1214`) |
+| `bot.py` | Safe agent CLI harness, atomic `pick`/`place` macros, `--snap`, & warm Unix-socket + web daemon (`serve`) |
 | `AGENT_PROMPT.md` | Agent instructions for fast pick-and-place via `bot.py` |
 | `fake_bus.py` | Zero-dep PTY emulator for 6× STS3215 servos (offline testing with TX echo & duplicate packets) |
 | `calibration.example.json` | Example LeRobot-format calibration schema |
@@ -73,9 +76,12 @@ python3 control.py gripper               # two smooth 0% → 100% → 0% gripper
 python3 teleop.py --dry-run              # verify leader → follower poses without moving follower
 python3 teleop.py                        # soft-engage & stream leader → follower at 50 Hz
 python3 teleop.py --base                 # stream leader → follower + WASD/QE base control on one bus
+python3 setup_wheels.py scan             # scan bus (IDs 1..20) and show servo modes/telemetry
+python3 setup_wheels.py set left         # assign single connected wheel to left(7)/back(8)/right(9) + VEL mode
 python3 base.py read                     # wheel vel/load/V/temp + estimated body (vx, vy, omega)
 python3 base.py drive 0.15 0 0 1.0       # smooth cosine-ramped timed move with guaranteed stop
 python3 base.py keys                     # interactive WASD + Q/E keyboard drive with deadman stop
+python3 missions.py scout                # park -> fwd 10cm -> raise & look L/R -> rev 20cm -> park & torque off
 python3 kinematics.py fk                 # read arm & print gripper tip (x, y, z, pitch, roll)
 python3 kinematics.py ik 0.22 0 0.05 -90 # dry-run IK solve (meters, pitch deg)
 python3 kinematics.py goto 0.22 0 0.05 -90  # solve IK & smoothly ease arm to target
@@ -83,7 +89,7 @@ python3 camera.py list                   # discover V4L2 capture cameras & stabl
 python3 camera.py snap Innomaker out.jpg # capture a fresh JPEG frame (optional WxH)
 python3 camera.py bench                  # benchmark live FPS & JPEG validity on all cameras
 python3 table.py calibrate               # hands-free 8-pose 3D P=K[R|t] (or --flat 4-pose) calibration -> table.json
-python3 bot.py serve                     # warm daemon: keeps SO-101 + both cameras open (~50 ms snaps)
+python3 bot.py serve                     # warm daemon + web UI (:8080) with live MJPEG, drive/arm controls & AI prompt
 python3 bot.py state --snap              # tip pose, gripper pos/load, + instant dual-camera snap
 python3 bot.py pick px:320,240 0.00      # atomic hover -> descend -> grip -> verify -> lift -> snap
 python3 bot.py place px:460,200 0.08     # atomic approach -> descend -> release -> retreat -> snap
