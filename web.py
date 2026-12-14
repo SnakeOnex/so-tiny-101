@@ -103,7 +103,7 @@ function sendJoint(j,v){
 }
 async function init(){
   const info=await api('/api/info'); if(!info)return;
-  document.getElementById('cams').innerHTML=info.cams.map(n=>`<img src="/${n}.mjpg" alt="${n}">`).join('')||'<div>No camera</div>';
+  document.getElementById('cams').innerHTML=info.cams.map(n=>`<div><h3>${n}</h3><img src="/${n}.mjpg" alt="${n}"></div>`).join('')||'<div>No camera</div>';
   const jd=document.getElementById('joints');
   jd.innerHTML=Object.entries(info.limits).map(([j,[lo,hi]])=>
     `<div class="sl"><span>${j.replace('_',' ')}</span><input id="j_${j}" type="range" min="${lo.toFixed(1)}" max="${hi.toFixed(1)}" step="0.5"><span id="v_${j}">--</span></div>`

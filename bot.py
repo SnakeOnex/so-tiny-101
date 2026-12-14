@@ -11,6 +11,7 @@ from web import start_web
 
 TOP_CAM = os.environ.get("SO101_TOP_CAM", "HHWei")
 WRIST_CAM = os.environ.get("SO101_WRIST_CAM", "Innomaker")
+BASE_CAM = os.environ.get("SO101_BASE_CAM", "USB_Camera")
 SOCK_PATH = os.environ.get("SO101_SOCK", "/tmp/so101/bot.sock")
 HTTP_PORT = int(os.environ.get("SO101_HTTP_PORT", "8080"))
 MAX_SPEED = float(os.environ.get("SO101_MAX_SPEED", "90.0"))
@@ -104,7 +105,7 @@ def _solve(target, q0, lim, pitches, yaw, z_min):
 
 def _open_cams() -> dict[str, Camera]:
     cams = {}
-    for name, dev in (("top", TOP_CAM), ("wrist", WRIST_CAM)):
+    for name, dev in (("base", BASE_CAM), ("wrist", WRIST_CAM), ("top", TOP_CAM)):
         if not dev or dev.lower() == "none": continue
         try: cams[name] = Camera(dev, 640, 480)
         except Exception as e: print(f"[warn] camera {name} ({dev}) unavailable: {e}", file=sys.stderr)
