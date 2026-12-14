@@ -2,7 +2,7 @@
 """Minimal safe CLI harness, atomic pick/place macros & warm Unix-socket daemon for SO-101."""
 import contextlib, io, json, math, os, shutil, signal, socket, subprocess, sys, threading, time
 from base import Base, WHEELS, drive_for, wheels_to_body
-from camera import Camera
+from camera import CID_EXPOSURE_ABS, CID_EXPOSURE_AUTO, CID_GAIN, Camera
 from control import move_to
 from kinematics import ARM_JOINTS, fk, ik_check, pose, top_down
 from so101 import SO101
@@ -12,6 +12,7 @@ from web import start_web
 TOP_CAM = os.environ.get("SO101_TOP_CAM", "HHWei")
 WRIST_CAM = os.environ.get("SO101_WRIST_CAM", "Innomaker")
 BASE_CAM = os.environ.get("SO101_BASE_CAM", "USB_Camera")
+CAM_DEFAULTS = {"base": (300, 60), "wrist": (300, 50)}  # (exposure x100us = 30ms, gain)
 SOCK_PATH = os.environ.get("SO101_SOCK", "/tmp/so101/bot.sock")
 HTTP_PORT = int(os.environ.get("SO101_HTTP_PORT", "8080"))
 MAX_SPEED = float(os.environ.get("SO101_MAX_SPEED", "90.0"))
@@ -110,8 +111,14 @@ def _open_cams() -> dict[str, Camera]:
         try: cams[name] = Camera(dev, 640, 480)
         except Exception as e: print(f"[warn] camera {name} ({dev}) unavailable: {e}", file=sys.stderr)
     if cams:
-        for c in cams.values(): c.latest()
-        time.sleep(0.8)  # single cold auto-exposure warmup across open cameras
+        for name, c in cams.items():
+            c.latest()
+            if name in CAM_DEFAULTS:
+                exp, gain = CAM_DEFAULTS[name]
+                c.set_ctrl(CID_EXPOSURE_AUTO, 1)
+                c.set_ctrl(CID_EXPOSURE_ABS, exp)
+                c.set_ctrl(CID_GAIN, gain)
+        time.sleep(0.4)
     return cams
 
 
