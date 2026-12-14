@@ -10,7 +10,8 @@ from ctypes import Structure, Union, c_byte, c_char, c_int, c_int32, c_long, c_u
 
 CAPTURE, MMAP = 1, 1
 CAP_CAPTURE, CAP_STREAMING, CAP_DEV = 0x1, 0x04000000, 0x80000000
-CID_EXPOSURE_AUTO_PRIORITY = 0x009A0903
+CID_GAIN, CID_SHARPNESS = 0x00980913, 0x0098091B
+CID_EXPOSURE_AUTO, CID_EXPOSURE_ABS, CID_EXPOSURE_AUTO_PRIORITY = 0x009A0901, 0x009A0902, 0x009A0903
 
 
 def _ioc(d, nr, c): return (d << 30) | (ord("V") << 8) | nr | (ctypes.sizeof(c) << 16)
@@ -41,7 +42,7 @@ class _Buf(Structure):
 
 VIDIOC_QUERYCAP, VIDIOC_S_FMT, VIDIOC_REQBUFS, VIDIOC_QUERYBUF = _ioc(2, 0, _Cap), _ioc(3, 5, _Fmt), _ioc(3, 8, _ReqBufs), _ioc(3, 9, _Buf)
 VIDIOC_QBUF, VIDIOC_DQBUF, VIDIOC_STREAMON, VIDIOC_STREAMOFF = _ioc(3, 15, _Buf), _ioc(3, 17, _Buf), _ioc(1, 18, c_int), _ioc(1, 19, c_int)
-VIDIOC_S_PARM, VIDIOC_S_CTRL = _ioc(3, 22, _Parm), _ioc(3, 28, _Ctrl)
+VIDIOC_S_PARM, VIDIOC_G_CTRL, VIDIOC_S_CTRL = _ioc(3, 22, _Parm), _ioc(3, 27, _Ctrl), _ioc(3, 28, _Ctrl)
 
 
 def list_cameras() -> list[dict[str, str]]:
@@ -167,6 +168,17 @@ class Camera:
     def snap(self, timeout: float = 2.0) -> bytes:
         """Block for a brand-new frame captured strictly after this call (zero stale buffer lag)."""
         return self._wait(None, timeout)[0]
+
+    def get_ctrl(self, cid: int) -> int | None:
+        """Read a V4L2 control value, or None if unsupported."""
+        c = _Ctrl(id=cid)
+        try: fcntl.ioctl(self._fd, VIDIOC_G_CTRL, c); return c.value
+        except OSError: return None
+
+    def set_ctrl(self, cid: int, val: int) -> bool:
+        """Write a V4L2 control value; returns True on success."""
+        try: fcntl.ioctl(self._fd, VIDIOC_S_CTRL, _Ctrl(id=cid, value=int(val))); return True
+        except OSError: return False
 
     def close(self) -> None:
         self._stop.set()

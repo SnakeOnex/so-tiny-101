@@ -4,7 +4,7 @@ import json, math, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from agent import AgentRunner, DEFAULT_MODEL
 from base import Base
-from camera import Camera
+from camera import CID_EXPOSURE_ABS, CID_EXPOSURE_AUTO, CID_GAIN, CID_SHARPNESS, Camera
 from control import move_to
 from kinematics import pose
 from missions import PARK, RAISE
@@ -27,6 +27,9 @@ body{margin:0;background:#111;color:#eee;font:14px/1.35 system-ui,sans-serif;pad
 .card{background:#1b1b1e;border:1px solid #2c2c32;border-radius:10px;padding:12px}
 .cams{display:flex;flex-direction:column;gap:10px}
 .cams img{width:100%;border-radius:8px;background:#000;display:block}
+.camctl{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px;font-size:11.5px;color:#9da3ae}
+.camctl button{padding:4px 8px;font-size:11.5px}
+.camctl input[type=range]{width:82px}
 .bar{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;font:12px monospace;color:#9da3ae;margin-top:8px}
 .pad{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:8px 0}
 button{background:#2a2b31;color:#eee;border:1px solid #3c3e47;border-radius:8px;padding:12px 8px;font:600 13px system-ui;cursor:pointer;touch-action:none}
@@ -117,6 +120,27 @@ addEventListener('keyup',e=>{const k=e.key.toLowerCase(); if(held.delete(k))send
 addEventListener('blur',stopAll);
 
 function pose(name){stopJog(); api('/api/pose',{name});}
+async function loadCam(n){
+  const c=await api('/api/cam/'+n); if(!c||c.exposure==null)return;
+  document.getElementById('ie_'+n).value=c.exposure; document.getElementById('ce_'+n).textContent=(c.exposure/10).toFixed(1);
+  if(c.gain!=null){document.getElementById('ig_'+n).value=c.gain; document.getElementById('cg_'+n).textContent=c.gain;}
+  if(c.sharpness!=null){document.getElementById('is_'+n).value=c.sharpness; document.getElementById('cs_'+n).textContent=c.sharpness;}
+}
+let camT=0;
+function camSet(n){
+  const exp=Number(document.getElementById('ie_'+n).value);
+  const gain=Number(document.getElementById('ig_'+n).value);
+  const sharp=Number(document.getElementById('is_'+n).value);
+  document.getElementById('ce_'+n).textContent=(exp/10).toFixed(1);
+  document.getElementById('cg_'+n).textContent=gain;
+  document.getElementById('cs_'+n).textContent=sharp;
+  const now=Date.now(); if(now-camT<60)return; camT=now;
+  api('/api/cam/'+n,{auto:1,exposure:exp,gain:gain,sharpness:sharp});
+}
+async function camPreset(n,autoMode){
+  await api('/api/cam/'+n, autoMode?{auto:3}:{auto:1,exposure:100,gain:40,sharpness:8});
+  loadCam(n);
+}
 async function runAgent(){
   const p=document.getElementById('aprompt').value.trim(), m=document.getElementById('amodel').value.trim();
   if(!p)return;
@@ -142,7 +166,17 @@ function sendJoint(j,v){
 }
 async function init(){
   const info=await api('/api/info'); if(!info)return;
-  document.getElementById('cams').innerHTML=info.cams.map(n=>`<div><h3>${n}</h3><img src="/${n}.mjpg" alt="${n}"></div>`).join('')||'<div>No camera</div>';
+  document.getElementById('cams').innerHTML=info.cams.map(n=>
+    `<div><h3>${n}</h3><img src="/${n}.mjpg" alt="${n}">`+
+    `<div class="camctl" id="cc_${n}">`+
+    `<button onclick="camPreset('${n}',true)">Auto</button>`+
+    `<button onclick="camPreset('${n}',false)">Fast 10ms</button>`+
+    `<span>Exp <b id="ce_${n}">--</b>ms</span><input id="ie_${n}" type="range" min="10" max="400" step="5" oninput="camSet('${n}')">`+
+    `<span>Gain <b id="cg_${n}">--</b></span><input id="ig_${n}" type="range" min="0" max="63" step="1" oninput="camSet('${n}')">`+
+    `<span>Sharp <b id="cs_${n}">--</b></span><input id="is_${n}" type="range" min="0" max="31" step="1" oninput="camSet('${n}')">`+
+    `</div></div>`
+  ).join('')||'<div>No camera</div>';
+  for(const n of info.cams) loadCam(n);
   const jd=document.getElementById('joints');
   jd.innerHTML=Object.entries(info.limits).map(([j,[lo,hi]])=>
     `<div class="jsl"><span>${j.replace('_',' ')}</span>`+
@@ -297,6 +331,13 @@ def start_web(arm: SO101, cams: dict[str, Camera], lock: threading.Lock, port: i
                 self._json({"cams": list(cams), "limits": limits, "base": has_base[0], "model": DEFAULT_MODEL})
             elif p == "api/agent":
                 self._json(agent.status())
+            elif p.startswith("api/cam/") and (c := cams.get(p[8:])):
+                self._json({
+                    "auto": c.get_ctrl(CID_EXPOSURE_AUTO),
+                    "exposure": c.get_ctrl(CID_EXPOSURE_ABS),
+                    "gain": c.get_ctrl(CID_GAIN),
+                    "sharpness": c.get_ctrl(CID_SHARPNESS),
+                })
             elif p == "api/state":
                 if not lock.acquire(timeout=0.15):
                     self._json({"busy": True}); return
@@ -373,6 +414,14 @@ def start_web(arm: SO101, cams: dict[str, Camera], lock: threading.Lock, port: i
                     self._json({"ok": True})
                 elif p == "api/agent/stop":
                     agent.stop()
+                    self._json({"ok": True})
+                elif p.startswith("api/cam/") and (c := cams.get(p[8:])):
+                    if "auto" in body: c.set_ctrl(CID_EXPOSURE_AUTO, int(body["auto"]))
+                    if "exposure" in body:
+                        c.set_ctrl(CID_EXPOSURE_AUTO, 1)
+                        c.set_ctrl(CID_EXPOSURE_ABS, int(body["exposure"]))
+                    if "gain" in body: c.set_ctrl(CID_GAIN, int(body["gain"]))
+                    if "sharpness" in body: c.set_ctrl(CID_SHARPNESS, int(body["sharpness"]))
                     self._json({"ok": True})
                 else:
                     self._json({"err": "unknown endpoint"}, 404)
