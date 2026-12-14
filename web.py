@@ -2,6 +2,7 @@
 """Minimal zero-dependency web UI & MJPEG + smooth control server for LeKiwi (SO-101 + omni base)."""
 import json, math, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from agent import AgentRunner, DEFAULT_MODEL
 from base import Base
 from camera import Camera
 from control import move_to
@@ -38,6 +39,8 @@ button.stop:active{background:#dc2626}
 .jsl{display:grid;grid-template-columns:92px 32px 1fr 32px 44px;align-items:center;gap:6px;margin:6px 0;font-size:12px}
 .jog{padding:6px 0;font-size:15px;line-height:1}
 input[type=range]{width:100%;accent-color:#3b82f6}
+textarea,input[type=text]{width:100%;background:#121215;color:#eee;border:1px solid #3c3e47;border-radius:8px;padding:8px;font:13px/1.35 system-ui,sans-serif;user-select:text;-webkit-user-select:text}
+#alog{background:#121215;border:1px solid #2c2c32;border-radius:8px;padding:8px;font:11.5px/1.4 monospace;color:#cbd5e1;max-height:180px;overflow-y:auto;white-space:pre-wrap;margin-top:8px;user-select:text;-webkit-user-select:text}
 h3{margin:0 0 6px;font-size:12px;color:#9da3ae;text-transform:uppercase;letter-spacing:.05em}
 </style></head><body>
 <div class="grid">
@@ -64,6 +67,16 @@ h3{margin:0 0 6px;font-size:12px;color:#9da3ae;text-transform:uppercase;letter-s
         <button class="stop" onclick="api('/api/relax',{})">Relax All</button>
       </div>
       <div id="joints"></div>
+    </div>
+    <div class="card">
+      <h3>AI Task Prompt (OpenRouter Vision)</h3>
+      <input id="amodel" type="text" placeholder="model" style="margin-bottom:6px">
+      <textarea id="aprompt" rows="2" placeholder="e.g. Look around, find the red cup, and drive closer to it..."></textarea>
+      <div class="row">
+        <button id="arun" onclick="runAgent()">Run Prompt</button>
+        <button class="stop" onclick="api('/api/agent/stop',{})">Stop Agent</button>
+      </div>
+      <div id="alog">idle</div>
     </div>
   </div>
 </div>
@@ -95,7 +108,7 @@ document.querySelectorAll('[data-k]').forEach(b=>{
   b.onpointerup=b.onpointercancel=b.onpointerleave=up;
 });
 addEventListener('keydown',e=>{
-  if(e.target.tagName==='INPUT')return;
+  if(e.target.tagName==='INPUT'||e.target.tagName==='TEXTAREA')return;
   const k=e.key.toLowerCase();
   if(k===' '){e.preventDefault(); stopAll(); return;}
   if(KEYS[k]&&!held.has(k)){e.preventDefault(); held.add(k); sendDrive();}
@@ -104,6 +117,23 @@ addEventListener('keyup',e=>{const k=e.key.toLowerCase(); if(held.delete(k))send
 addEventListener('blur',stopAll);
 
 function pose(name){stopJog(); api('/api/pose',{name});}
+async function runAgent(){
+  const p=document.getElementById('aprompt').value.trim(), m=document.getElementById('amodel').value.trim();
+  if(!p)return;
+  const r=await api('/api/agent',{prompt:p,model:m});
+  if(r&&r.err)document.getElementById('alog').textContent='Error: '+r.err;
+  pollAgent();
+}
+document.getElementById('aprompt').addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault(); runAgent();}});
+async function pollAgent(){
+  const a=await api('/api/agent'); if(!a)return;
+  const m=document.getElementById('amodel'); if(!m.value)m.value=a.model;
+  const btn=document.getElementById('arun');
+  btn.disabled=!!a.running; btn.textContent=a.running?'Running...':'Run Prompt';
+  const box=document.getElementById('alog');
+  const txt=a.logs.length?a.logs.join('\n'):(a.has_key?'ready ('+a.model+')':'missing OPENROUTER_API_KEY');
+  if(box.textContent!==txt){box.textContent=txt; box.scrollTop=box.scrollHeight;}
+}
 function sendJoint(j,v){
   const now=Date.now();
   if(now-moveT<60)return;
@@ -133,7 +163,7 @@ async function init(){
     const up=()=>{b.classList.remove('on'); if(jogJoint===j)stopJog();};
     b.onpointerup=b.onpointercancel=b.onpointerleave=up;
   });
-  poll(); setInterval(poll,400);
+  poll(); pollAgent(); setInterval(poll,400); setInterval(pollAgent,800);
 }
 async function poll(){
   const s=await api('/api/state'); if(!s||s.err||s.busy)return;
@@ -169,6 +199,8 @@ def start_web(arm: SO101, cams: dict[str, Camera], lock: threading.Lock, port: i
     def _clear_arm():
         with state_lock:
             arm_goal.clear(); arm_cmd.clear(); arm_vel.clear(); jog_dir.clear(); jog_ts.clear()
+
+    agent = AgentRunner(arm, base, cams, lock, on_preempt=_clear_arm)
 
     def _bg_loop():
         dt = 1.0 / ARM_HZ
@@ -262,7 +294,9 @@ def start_web(arm: SO101, cams: dict[str, Camera], lock: threading.Lock, port: i
             if not p:
                 self._send(200, "text/html; charset=utf-8", HTML.encode())
             elif p == "api/info":
-                self._json({"cams": list(cams), "limits": limits, "base": has_base[0]})
+                self._json({"cams": list(cams), "limits": limits, "base": has_base[0], "model": DEFAULT_MODEL})
+            elif p == "api/agent":
+                self._json(agent.status())
             elif p == "api/state":
                 if not lock.acquire(timeout=0.15):
                     self._json({"busy": True}); return
@@ -327,11 +361,18 @@ def start_web(arm: SO101, cams: dict[str, Camera], lock: threading.Lock, port: i
                         if name == "park": arm.torque(False)
                     self._json({"ok": True})
                 elif p == "api/relax":
+                    agent.stop()
                     _clear_arm()
                     with lock:
                         arm.torque(False)
                         if has_base[0]: base.stop(release=True)
                         driving[0] = False
+                    self._json({"ok": True})
+                elif p == "api/agent":
+                    agent.start(str(body.get("prompt", "")), body.get("model"))
+                    self._json({"ok": True})
+                elif p == "api/agent/stop":
+                    agent.stop()
                     self._json({"ok": True})
                 else:
                     self._json({"err": "unknown endpoint"}, 404)
@@ -344,6 +385,7 @@ def start_web(arm: SO101, cams: dict[str, Camera], lock: threading.Lock, port: i
     httpd = _S(("0.0.0.0", port), _H)
     orig_close = httpd.server_close
     def _close():
+        agent.stop()
         stop_bg.set()
         orig_close()
     httpd.server_close = _close

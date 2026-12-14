@@ -5,3 +5,4 @@ table.json
 *.log
 *_output*.txt
 *.jpg
+.env
