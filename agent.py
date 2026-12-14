@@ -9,6 +9,7 @@ from missions import PARK, RAISE
 from so101 import SO101
 
 DEFAULT_MODEL = os.environ.get("SO101_MODEL", "deepseek/deepseek-v4.1-flash-1214")
+DEFAULT_MAX_STEPS = int(os.environ.get("SO101_MAX_STEPS", "40"))
 API_URL = "https://openrouter.ai/api/v1/chat/completions"
 HOME = {"shoulder_pan": 0.0, "shoulder_lift": -35.0, "elbow_flex": 25.0, "wrist_flex": 70.0, "wrist_roll": 0.0}
 POSES = {"home": HOME, "raise": RAISE, "park": PARK}
@@ -18,6 +19,7 @@ SYSTEM_PROMPT = (
     "You receive live JPEG images from the front-facing 'base' camera and the 'wrist' camera, plus telemetry.\n"
     "Coordinate frame (base_link): +X forward, +Y left, +Z up. Base drive: vx m/s (+fwd), vy m/s (+left), omega deg/s (+CCW).\n"
     "Arm joints: shoulder_pan (-left/+right), shoulder_lift, elbow_flex, wrist_flex, wrist_roll (deg), gripper (0%=closed, 100%=open).\n"
+    "Typical reachable IK workspace when pitching down (-45..-90 deg): x=0.14..0.26m, y=-0.18..0.18m, z=0.02..0.24m; for quick camera aiming, move_joints is often easier.\n"
     "Move cautiously in small increments, verify with fresh camera images after moving, and stop with a brief summary when done."
 )
 
@@ -132,7 +134,7 @@ class AgentRunner:
             except Exception: pass
         self._log("Stop requested.")
 
-    def start(self, prompt: str, model: str | None = None, max_steps: int = 12) -> None:
+    def start(self, prompt: str, model: str | None = None, max_steps: int = DEFAULT_MAX_STEPS) -> None:
         if not prompt.strip():
             raise ValueError("Empty prompt")
         api_key = load_api_key()
@@ -209,9 +211,15 @@ class AgentRunner:
             pitch = None if args.get("pitch") is None else float(args["pitch"])
             dur = max(0.4, min(4.0, float(args.get("duration", 1.5))))
             with self.lock:
-                res = ik_check(xyz, self.arm.read(), pitch=pitch, limits=self.arm.limits())
+                q0, lim = self.arm.read(), self.arm.limits()
+                res = ik_check(xyz, q0, pitch=pitch, limits=lim)
                 if not res["ok"]:
-                    return f"error: unreachable {xyz} (err={res['pos_err_mm']:.1f}mm)"
+                    alt = ik_check(xyz, None, pitch=pitch, limits=lim)
+                    if alt["ok"] or alt["pos_err_mm"] < res["pos_err_mm"]:
+                        res = alt
+                if not res["ok"]:
+                    return (f"error: unreachable {xyz} pitch={pitch} (err={res['pos_err_mm']:.1f}mm). "
+                            "Tip: downward-pitch workspace is roughly x=0.14..0.26m, z=0.02..0.24m, or use move_joints.")
                 move_to(self.arm, res["q"], duration=dur)
             return f"moved tip to {xyz} (err={res['pos_err_mm']:.1f}mm)"
         if name == "grip":
