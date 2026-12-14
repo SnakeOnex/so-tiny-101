@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Minimal safe CLI harness, atomic pick/place macros & warm Unix-socket daemon for SO-101."""
 import contextlib, io, json, math, os, shutil, signal, socket, subprocess, sys, threading, time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from base import Base, WHEELS, drive_for, wheels_to_body
 from camera import Camera
 from control import move_to
 from kinematics import ARM_JOINTS, fk, ik_check, pose, top_down
 from so101 import SO101
 from table import load_table, pixel_to_xy, table_path, xyz_to_pixel
+from web import start_web
 
 TOP_CAM = os.environ.get("SO101_TOP_CAM", "HHWei")
 WRIST_CAM = os.environ.get("SO101_WRIST_CAM", "Innomaker")
@@ -281,38 +281,6 @@ def _rpc(argv: list[str], sock_path: str = SOCK_PATH) -> tuple[int, str] | None:
         return None
 
 
-def _start_mjpeg(cams: dict[str, Camera], port: int) -> ThreadingHTTPServer | None:
-    if not cams or port <= 0:
-        return None
-    class _H(BaseHTTPRequestHandler):
-        def log_message(self, *_): pass
-        def do_GET(self):
-            p = self.path.split("?", 1)[0].strip("/")
-            if not p:
-                imgs = "".join(f'<div><h3>{n}</h3><img src="/{n}.mjpg" style="max-width:100%"></div>' for n in cams)
-                body = f'<!doctype html><body style="margin:8px;background:#111;color:#eee;font-family:sans-serif;display:flex;gap:12px;flex-wrap:wrap">{imgs}</body>'.encode()
-                self.send_response(200); self.send_header("Content-Type", "text/html"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
-            elif p.endswith(".jpg") and (c := cams.get(p[:-4])):
-                jpg = c.snap()
-                self.send_response(200); self.send_header("Content-Type", "image/jpeg"); self.send_header("Content-Length", str(len(jpg))); self.end_headers(); self.wfile.write(jpg)
-            elif p.endswith(".mjpg") and (c := cams.get(p[:-5])):
-                self.send_response(200); self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame"); self.end_headers()
-                try:
-                    while True:
-                        jpg = c.snap()
-                        self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: " + str(len(jpg)).encode() + b"\r\n\r\n" + jpg + b"\r\n")
-                except (BrokenPipeError, ConnectionResetError, OSError, RuntimeError):
-                    pass
-            else:
-                self.send_error(404)
-    class _S(ThreadingHTTPServer):
-        allow_reuse_address = True
-        daemon_threads = True
-    httpd = _S(("0.0.0.0", port), _H)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    return httpd
-
-
 def _serve(sock_path: str = SOCK_PATH) -> None:
     if os.path.exists(sock_path):
         if _rpc(["state"], sock_path) is not None: sys.exit(f"Daemon already running on {sock_path}")
@@ -325,11 +293,12 @@ def _serve(sock_path: str = SOCK_PATH) -> None:
 
     with SO101() as arm:
         cams = _open_cams()
-        httpd = _start_mjpeg(cams, HTTP_PORT)
+        bus_lock = threading.Lock()
+        httpd = start_web(arm, cams, bus_lock, HTTP_PORT)
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         srv.bind(sock_path); srv.listen(8); srv.settimeout(0.25)
-        mjpeg_info = f", mjpeg=:{HTTP_PORT}" if httpd else ""
-        print(f"bot daemon ready on {sock_path}  (arm=open, cams={list(cams)}{mjpeg_info})", flush=True)
+        web_info = f", web=:{HTTP_PORT}" if httpd else ""
+        print(f"bot daemon ready on {sock_path}  (arm=open, cams={list(cams)}{web_info})", flush=True)
         try:
             while not stop:
                 try: conn, _ = srv.accept()
@@ -343,7 +312,7 @@ def _serve(sock_path: str = SOCK_PATH) -> None:
                         stop = True; continue
                     buf, rc = io.StringIO(), 0
                     try:
-                        with contextlib.redirect_stdout(buf): _dispatch(argv, arm=arm, cams=cams)
+                        with bus_lock, contextlib.redirect_stdout(buf): _dispatch(argv, arm=arm, cams=cams)
                     except Exception as e:
                         rc = 1; buf.write(f"{e}\n")
                     conn.sendall((json.dumps({"rc": rc, "out": buf.getvalue()}) + "\n").encode())
